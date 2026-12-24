@@ -105,12 +105,19 @@ class MainActivity : AppCompatActivity() {
                         tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id")
                     }
                     is LlamaHelper.LLMEvent.Error -> {
-                        statusText.text = "Ошибка нейросети: ${event.message}"
+                        statusText.text = "Ошибка нейросети: $event"
                     }
                     else -> {}
                 }
             }
         }
+    }
+
+    private fun invokeLlama(methodName: String, vararg args: Any?) {
+        val method = llamaHelper.javaClass.methods.firstOrNull {
+            it.name == methodName && it.parameterCount == args.size
+        } ?: llamaHelper.javaClass.methods.firstOrNull { it.name == methodName }
+        method?.invoke(llamaHelper, *args.take(method.parameterCount).toTypedArray())
     }
 
     private fun loadLocalModel() {
@@ -121,7 +128,25 @@ class MainActivity : AppCompatActivity() {
             return
         }
         statusText.text = "Загружаю мозг: ${file.name}..."
-        llamaHelper.load(path = Uri.fromFile(file).toString(), contextLength = 2048)
+        ioScope.launch {
+            try {
+                val uriStr = Uri.fromFile(file).toString()
+                val m = llamaHelper.javaClass.methods.firstOrNull { it.name == "load" }
+                if (m != null) {
+                    val params = Array<Any?>(m.parameterCount) { i ->
+                        when {
+                            i == 0 -> uriStr
+                            m.parameterTypes[i] == Int::class.java -> 2048
+                            m.parameterTypes[i] == Boolean::class.java -> false
+                            else -> null
+                        }
+                    }
+                    m.invoke(llamaHelper, *params)
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { statusText.text = "Ошибка запуска: ${e.message}" }
+            }
+        }
     }
 
     private fun processUserMessage(userText: String) {
@@ -140,7 +165,13 @@ class MainActivity : AppCompatActivity() {
         statusText.text = "Думаю..."
         currentReply.clear()
         val prompt = "<|im_start|>system\nТы личный голосовой помощник на Android, работающий без интернета. Отвечай кратко на русском.\nПамять о пользователе:\n${memoryDB.getAllFacts()}<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
-        llamaHelper.predict(prompt)
+        ioScope.launch {
+            val m = llamaHelper.javaClass.methods.firstOrNull { it.name == "predict" }
+            if (m != null) {
+                val params = Array<Any?>(m.parameterCount) { i -> if (i == 0) prompt else null }
+                m.invoke(llamaHelper, *params)
+            }
+        }
     }
 
     private fun appendChat(text: String) {
@@ -149,6 +180,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy(); llamaHelper.release(); tts?.shutdown(); speechRecognizer?.destroy(); ioScope.cancel(); uiScope.cancel()
+        super.onDestroy()
+        try { llamaHelper.javaClass.methods.firstOrNull { it.name == "release" }?.invoke(llamaHelper) } catch (_: Exception) {}
+        tts?.shutdown(); speechRecognizer?.destroy(); ioScope.cancel(); uiScope.cancel()
     }
 }
