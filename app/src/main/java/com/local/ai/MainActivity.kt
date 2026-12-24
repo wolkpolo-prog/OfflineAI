@@ -1,4 +1,5 @@
 package com.local.ai
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,8 +12,10 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import de.kherud.llama.*
+import com.ljcamargo.llamacpp.LlamaHelper
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -21,10 +24,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var chatScroll: ScrollView
     private lateinit var inputEdit: EditText
     private lateinit var memoryDB: MemoryDB
-    private var llamaModel: LlamaModel? = null
+
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val llmFlow = MutableSharedFlow<LlamaHelper.LLMEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private lateinit var llamaHelper: LlamaHelper
+    private var modelLoaded = false
+    private val currentReply = StringBuilder()
+
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +51,9 @@ class MainActivity : AppCompatActivity() {
             try { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }
             catch (e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
         }
+
+        llamaHelper = LlamaHelper(contentResolver, ioScope, llmFlow)
+        observeLLM()
 
         tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU") }
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -75,23 +87,41 @@ class MainActivity : AppCompatActivity() {
         loadLocalModel()
     }
 
-    private fun loadLocalModel() {
-        statusText.text = "Поиск модели .gguf в папке Download..."
-        scope.launch(Dispatchers.IO) {
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val file = dir.listFiles()?.firstOrNull { it.name.endsWith(".gguf", true) }
-            if (file == null) {
-                withContext(Dispatchers.Main) { statusText.text = "Модель не найдена! Положи .gguf в Download и перезапусти." }
-                return@launch
-            }
-            withContext(Dispatchers.Main) { statusText.text = "Загружаю мозг: ${file.name}..." }
-            try {
-                llamaModel = LlamaModel(ModelParameters().setModel(file.absolutePath).setThreads(6))
-                withContext(Dispatchers.Main) { statusText.text = "Офлайн-режим активен: ${file.name}" }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) { statusText.text = "Ошибка модели: ${e.message}" }
+    private fun observeLLM() {
+        uiScope.launch {
+            llmFlow.collect { event ->
+                when (event) {
+                    is LlamaHelper.LLMEvent.Loaded -> {
+                        modelLoaded = true
+                        statusText.text = "Офлайн-режим активен (Модель загружена)"
+                    }
+                    is LlamaHelper.LLMEvent.Ongoing -> {
+                        currentReply.append(event.word)
+                    }
+                    is LlamaHelper.LLMEvent.Done -> {
+                        val reply = currentReply.toString().trim()
+                        statusText.text = "Готов к работе (Офлайн)"
+                        appendChat("ИИ: $reply\n")
+                        tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id")
+                    }
+                    is LlamaHelper.LLMEvent.Error -> {
+                        statusText.text = "Ошибка нейросети: ${event.message}"
+                    }
+                    else -> {}
+                }
             }
         }
+    }
+
+    private fun loadLocalModel() {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val file = dir.listFiles()?.firstOrNull { it.name.endsWith(".gguf", true) }
+        if (file == null) {
+            statusText.text = "Модель не найдена! Положи .gguf в Download и перезапусти."
+            return
+        }
+        statusText.text = "Загружаю мозг: ${file.name}..."
+        llamaHelper.load(path = Uri.fromFile(file).toString(), contextLength = 2048)
     }
 
     private fun processUserMessage(userText: String) {
@@ -103,22 +133,14 @@ class MainActivity : AppCompatActivity() {
             val reply = "Принято. Сохранил в память: «$fact»."
             appendChat("ИИ: $reply\n"); tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id"); return
         }
-        val model = llamaModel ?: run {
-            val w = "Сначала положи файл нейросети (.gguf) в папку Download."
+        if (!modelLoaded) {
+            val w = "Модель ещё не загружена. Проверь файл .gguf в папке Download."
             appendChat("ИИ: $w\n"); tts?.speak(w, TextToSpeech.QUEUE_FLUSH, null, "id"); return
         }
         statusText.text = "Думаю..."
-        scope.launch(Dispatchers.IO) {
-            val prompt = "<|im_start|>system\nТы личный голосовой помощник на Android, работающий без интернета. Отвечай кратко на русском.\nПамять о пользователе:\n${memoryDB.getAllFacts()}<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
-            val params = InferenceParameters(prompt).setTemperature(0.6f).setStopStrings("<|im_end|>").setNPredict(256)
-            val res = StringBuilder()
-            for (out in model.generate(params)) { res.append(out) }
-            val reply = res.toString().trim()
-            withContext(Dispatchers.Main) {
-                statusText.text = "Готов к работе (Офлайн)"
-                appendChat("ИИ: $reply\n"); tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id")
-            }
-        }
+        currentReply.clear()
+        val prompt = "<|im_start|>system\nТы личный голосовой помощник на Android, работающий без интернета. Отвечай кратко на русском.\nПамять о пользователе:\n${memoryDB.getAllFacts()}<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
+        llamaHelper.predict(prompt)
     }
 
     private fun appendChat(text: String) {
@@ -127,6 +149,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy(); llamaModel?.close(); tts?.shutdown(); speechRecognizer?.destroy(); scope.cancel()
+        super.onDestroy(); llamaHelper.release(); tts?.shutdown(); speechRecognizer?.destroy(); ioScope.cancel(); uiScope.cancel()
     }
 }

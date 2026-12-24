@@ -37,5 +37,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
-    implementation("com.github.kherud:java-llama.cpp:v3.2.1")
+    implementation("io.github.ljcamargo:llamacpp-kotlin:0.4.0")
 }
