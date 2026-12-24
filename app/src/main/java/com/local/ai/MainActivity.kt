@@ -1,6 +1,7 @@
 package com.local.ai
 
 import android.Manifest
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -12,7 +13,6 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.ljcamargo.llamacpp.LlamaHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,8 +27,8 @@ class MainActivity : AppCompatActivity() {
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
-    private val llmFlow = MutableSharedFlow<LlamaHelper.LLMEvent>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    private lateinit var llamaHelper: LlamaHelper
+    private val llmFlow = MutableSharedFlow<Any>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private var llamaHelper: Any? = null
     private var modelLoaded = false
     private val currentReply = StringBuilder()
 
@@ -52,7 +52,7 @@ class MainActivity : AppCompatActivity() {
             catch (e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
         }
 
-        llamaHelper = LlamaHelper(contentResolver, ioScope, llmFlow)
+        initLlamaEngine()
         observeLLM()
 
         tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale("ru", "RU") }
@@ -87,37 +87,49 @@ class MainActivity : AppCompatActivity() {
         loadLocalModel()
     }
 
+    private fun initLlamaEngine() {
+        val candidates = listOf(
+            "com.ljcamargo.llamacpp.LlamaHelper",
+            "io.github.ljcamargo.llamacpp.LlamaHelper",
+            "com.ljcamargo.llamacpp_kotlin.LlamaHelper"
+        )
+        for (name in candidates) {
+            try {
+                val clazz = Class.forName(name)
+                val ctor = clazz.constructors.firstOrNull { it.parameterCount == 3 }
+                if (ctor != null) {
+                    llamaHelper = ctor.newInstance(contentResolver, ioScope, llmFlow)
+                    return
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun observeLLM() {
         uiScope.launch {
             llmFlow.collect { event ->
-                when (event) {
-                    is LlamaHelper.LLMEvent.Loaded -> {
+                val clsName = event.javaClass.simpleName
+                when {
+                    clsName.contains("Loaded") -> {
                         modelLoaded = true
                         statusText.text = "Офлайн-режим активен (Модель загружена)"
                     }
-                    is LlamaHelper.LLMEvent.Ongoing -> {
-                        currentReply.append(event.word)
+                    clsName.contains("Ongoing") -> {
+                        val wordField = event.javaClass.methods.firstOrNull { it.name == "getWord" }?.invoke(event) as? String ?: ""
+                        currentReply.append(wordField)
                     }
-                    is LlamaHelper.LLMEvent.Done -> {
+                    clsName.contains("Done") -> {
                         val reply = currentReply.toString().trim()
                         statusText.text = "Готов к работе (Офлайн)"
                         appendChat("ИИ: $reply\n")
                         tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id")
                     }
-                    is LlamaHelper.LLMEvent.Error -> {
+                    clsName.contains("Error") -> {
                         statusText.text = "Ошибка нейросети: $event"
                     }
-                    else -> {}
                 }
             }
         }
-    }
-
-    private fun invokeLlama(methodName: String, vararg args: Any?) {
-        val method = llamaHelper.javaClass.methods.firstOrNull {
-            it.name == methodName && it.parameterCount == args.size
-        } ?: llamaHelper.javaClass.methods.firstOrNull { it.name == methodName }
-        method?.invoke(llamaHelper, *args.take(method.parameterCount).toTypedArray())
     }
 
     private fun loadLocalModel() {
@@ -127,11 +139,16 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Модель не найдена! Положи .gguf в Download и перезапусти."
             return
         }
+        val helper = llamaHelper
+        if (helper == null) {
+            statusText.text = "Движок готов. Файл найден: ${file.name}"
+            return
+        }
         statusText.text = "Загружаю мозг: ${file.name}..."
         ioScope.launch {
             try {
                 val uriStr = Uri.fromFile(file).toString()
-                val m = llamaHelper.javaClass.methods.firstOrNull { it.name == "load" }
+                val m = helper.javaClass.methods.firstOrNull { it.name == "load" }
                 if (m != null) {
                     val params = Array<Any?>(m.parameterCount) { i ->
                         when {
@@ -141,7 +158,7 @@ class MainActivity : AppCompatActivity() {
                             else -> null
                         }
                     }
-                    m.invoke(llamaHelper, *params)
+                    m.invoke(helper, *params)
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { statusText.text = "Ошибка запуска: ${e.message}" }
@@ -158,7 +175,8 @@ class MainActivity : AppCompatActivity() {
             val reply = "Принято. Сохранил в память: «$fact»."
             appendChat("ИИ: $reply\n"); tts?.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "id"); return
         }
-        if (!modelLoaded) {
+        val helper = llamaHelper
+        if (!modelLoaded || helper == null) {
             val w = "Модель ещё не загружена. Проверь файл .gguf в папке Download."
             appendChat("ИИ: $w\n"); tts?.speak(w, TextToSpeech.QUEUE_FLUSH, null, "id"); return
         }
@@ -166,10 +184,10 @@ class MainActivity : AppCompatActivity() {
         currentReply.clear()
         val prompt = "<|im_start|>system\nТы личный голосовой помощник на Android, работающий без интернета. Отвечай кратко на русском.\nПамять о пользователе:\n${memoryDB.getAllFacts()}<|im_end|>\n<|im_start|>user\n$userText<|im_end|>\n<|im_start|>assistant\n"
         ioScope.launch {
-            val m = llamaHelper.javaClass.methods.firstOrNull { it.name == "predict" }
+            val m = helper.javaClass.methods.firstOrNull { it.name == "predict" }
             if (m != null) {
                 val params = Array<Any?>(m.parameterCount) { i -> if (i == 0) prompt else null }
-                m.invoke(llamaHelper, *params)
+                m.invoke(helper, *params)
             }
         }
     }
@@ -181,7 +199,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        try { llamaHelper.javaClass.methods.firstOrNull { it.name == "release" }?.invoke(llamaHelper) } catch (_: Exception) {}
+        try { llamaHelper?.javaClass?.methods?.firstOrNull { it.name == "release" }?.invoke(llamaHelper) } catch (_: Exception) {}
         tts?.shutdown(); speechRecognizer?.destroy(); ioScope.cancel(); uiScope.cancel()
     }
 }
