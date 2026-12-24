@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://android.com"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="16dp"
+    android:background="#121212">
+    <TextView android:id="@+id/statusText" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Инициализация..." android:textColor="#BB86FC" android:textSize="14sp" android:paddingBottom="8dp" />
+    <ScrollView android:id="@+id/chatScroll" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="1" android:background="#1E1E1E" android:padding="12dp">
+        <TextView android:id="@+id/chatHistory" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="#FFFFFF" android:textSize="16sp"
+            android:text="Привет! Положи файл (.gguf) в папку Download и нажми микрофон.\nЧтобы обучить меня, скажи: «Запомни, что...»\n\n" />
+    </ScrollView>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingTop="10dp">
+        <EditText android:id="@+id/inputEdit" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:hint="Напиши или нажми 🎤..." android:textColor="#FFFFFF" android:textColorHint="#888888" />
+        <Button android:id="@+id/sendBtn" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="➤" />
+    </LinearLayout>
+    <Button android:id="@+id/micBtn" android:layout_width="match_parent" android:layout_height="64dp" android:layout_marginTop="8dp"
+        android:text="🎤 ГОВОРИТЬ (ОФЛАЙН)" android:textSize="18sp" android:backgroundTint="#03DAC5" android:textColor="#000000" />
+</LinearLayout>
